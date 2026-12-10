@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Victor's View Publisher</title>
+    <link rel="stylesheet" href="/style.css" />
+  </head>
+  <body>
+    <div class="app-shell">
+      <aside class="sidebar">
+        <div class="brand">
+          <div class="logo">V</div>
+          <div>
+            <h1>Victor's View</h1>
+            <p>Publisher</p>
+          </div>
+        </div>
+        <nav>
+          <button>⌂ Dashboard</button>
+          <button class="active">✎ Create Post</button>
+          <button>▤ Drafts</button>
+          <button>◷ Scheduled Posts</button>
+          <button>▥ Analytics</button>
+          <button>⚯ Connected Accounts</button>
+          <button>⚙ Settings</button>
+        </nav>
+        <div class="profile-card">
+          <div class="avatar">VV</div>
+          <div>
+            <strong>Victor's View</strong>
+            <small>Sports Analyst</small>
+          </div>
+        </div>
+      </aside>
+
+      <main class="workspace">
+        <header class="topbar">
+          <div>
+            <h2>Create Post</h2>
+            <p>Publish to multiple social media platforms from one local dashboard.</p>
+          </div>
+          <button class="ai-btn">✦ Create with AI</button>
+        </header>
+
+        <section class="composer-card">
+          <div class="media-column">
+            <label>Media</label>
+            <div class="media-preview" id="mediaPreview">
+              <span>Upload image or video</span>
+            </div>
+            <input id="mediaInput" type="file" accept="image/*,video/*" />
+          </div>
+
+          <div class="caption-column">
+            <div class="row-between">
+              <label>Caption <span>(global)</span></label>
+              <small id="charCount">0 characters</small>
+            </div>
+            <textarea id="caption" placeholder="Write your main caption here..."></textarea>
+            <div class="tools">
+              <button type="button">☺</button>
+              <button type="button">#</button>
+              <button type="button">@</button>
+              <label class="switch-line">Customize per platform <input id="customizeToggle" type="checkbox" checked /></label>
+            </div>
+            <label>Hashtags</label>
+            <input id="hashtags" type="text" value="#Arsenal #PremierLeague #VictorsView #FootballAnalysis" />
+          </div>
+        </section>
+
+        <section class="platform-card">
+          <h3>Publish to</h3>
+          <div class="platform-grid">
+            <label class="platform"><input type="checkbox" value="facebook" checked /> <span class="fb">f</span><b>Facebook</b><small>Connected</small></label>
+            <label class="platform"><input type="checkbox" value="instagram" checked /> <span class="ig">◎</span><b>Instagram</b><small>Connected</small></label>
+            <label class="platform"><input type="checkbox" value="tiktok" checked /> <span class="tk">♪</span><b>TikTok</b><small>Connected</small></label>
+            <label class="platform"><input type="checkbox" value="youtube" checked /> <span class="yt">▶</span><b>YouTube Shorts</b><small>Connected</small></label>
+            <label class="platform"><input type="checkbox" value="x" checked /> <span class="x">𝕏</span><b>X</b><small>Connected</small></label>
+          </div>
+        </section>
+
+        <section class="schedule-card">
+          <h3>Schedule</h3>
+          <label><input name="schedule" type="radio" value="now" checked /> Publish now</label>
+          <label><input name="schedule" type="radio" value="later" /> Schedule for later</label>
+          <input id="scheduleAt" type="datetime-local" />
+        </section>
+
+        <section class="actions">
+          <button id="saveDraft" class="secondary">Save Draft</button>
+          <button id="publish" class="primary">Publish to All</button>
+        </section>
+
+        <section class="history-card">
+          <h3>Recent posts</h3>
+          <div id="postHistory"></div>
+        </section>
+      </main>
+
+      <aside class="preview-panel">
+        <div class="preview-header">
+          <h3>Preview</h3>
+          <p>How your post will appear</p>
+        </div>
+        <div id="platformPreviews"></div>
+      </aside>
+    </div>
+
+    <script src="/app.js"></script>
+  </body>
+</html>
