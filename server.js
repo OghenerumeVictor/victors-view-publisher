@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import { facebookStatus } from './src/services/facebook.js';
 import express from 'express';
 import fs from 'node:fs/promises';
 import { analyzeMedia, optimizeVideo } from './src/services/media.js';
@@ -47,6 +48,8 @@ app.use(express.static(path.join(__dirname, 'public')));
 app.get('/api/health', (_req, res) => {
   res.json({ ok: true, app: "Victor's View Publisher", mode: 'local' });
 });
+
+app.get('/api/accounts', (_req, res) => res.json([facebookStatus()]));
 
 app.get('/api/posts', async (_req, res, next) => {
   try {

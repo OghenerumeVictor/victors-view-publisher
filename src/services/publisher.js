@@ -1,12 +1,11 @@
+import { simulateFacebook } from './facebook.js';
+
 function result(platform, status, message, extra = {}) {
   return { platform, status, message, at: new Date().toISOString(), ...extra };
 }
 
 export async function publishToFacebook(post) {
-  if (!process.env.FACEBOOK_PAGE_ACCESS_TOKEN || !process.env.FACEBOOK_PAGE_ID) {
-    return result('facebook', 'dry-run', 'Facebook credentials missing. Simulated publish only.');
-  }
-  return result('facebook', 'not-implemented', 'Facebook connector placeholder ready for Meta Graph API integration.');
+  return simulateFacebook(post);
 }
 
 export async function publishToInstagram(post) {

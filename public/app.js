@@ -7,6 +7,7 @@ const platforms = {
   youtube: ["YouTube Shorts", "▶"],
   x: ["X / Twitter", "𝕏"],
 };
+let accountStatus = null;
 let file = null,
   url = "",
   posts = [],
@@ -297,7 +298,7 @@ async function submit(draft) {
         "Simulation complete — no social media content was published.\n" +
           (result.publishResults || [])
             .map(
-              (r) => `${platforms[r.platform]?.[0] || r.platform}: ${r.status}`,
+              (r) => `${platforms[r.platform]?.[0] || r.platform}: ${r.status} — ${r.message || ""}`,
             )
             .join("\n"),
       );
@@ -353,7 +354,7 @@ function showPosts(root, list) {
         el(
           "small",
           "",
-          p.publishResults.map((r) => `${r.platform}: ${r.status}`).join(" · "),
+          p.publishResults.map((r) => `${r.platform}: ${r.status} — ${r.message || ""}`).join(" · "),
         ),
       );
     root.append(row);
@@ -421,12 +422,15 @@ function renderView() {
     if (view === "scheduled")
       root.append(el("p", "empty", "Automatic publishing is not enabled."));
   } else if (view === "accounts") {
+    const refresh = el("button", "secondary", "Refresh test status");
+    refresh.onclick = loadAccounts;
+    root.append(refresh);
     for (const [p, [name]] of Object.entries(platforms)) {
       const row = el("div", "post-row");
       row.append(
         icon(p),
         el("strong", "", name),
-        el("small", "", "Not connected · Official integration planned"),
+        el("small", "", p === "facebook" ? (accountStatus?.message || "Local test adapter — status unavailable") : "Not connected · Official integration planned"),
       );
       root.append(row);
     }
@@ -468,3 +472,9 @@ $("optimize").disabled = true;
 preview();
 scheduleUI();
 loadPosts();
+
+async function loadAccounts() {
+  try { const accounts = await api("/api/accounts"); accountStatus = accounts.find(a => a.platform === "facebook"); } catch { accountStatus = null; }
+  if (view === "accounts") renderView();
+}
+loadAccounts();
