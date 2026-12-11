@@ -1,35 +1,31 @@
-import fs from 'fs/promises';
-import path from 'path';
-
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { randomUUID } from 'node:crypto';
 const dbPath = path.join(process.cwd(), 'data', 'posts.json');
-
+let queue = Promise.resolve();
+function serial(fn) { const task = queue.then(fn); queue = task.catch(() => {}); return task; }
 export async function readPosts() {
-  try {
-    const raw = await fs.readFile(dbPath, 'utf-8');
-    return JSON.parse(raw || '[]');
-  } catch (err) {
-    if (err.code === 'ENOENT') return [];
-    throw err;
-  }
+  try { return JSON.parse((await fs.readFile(dbPath, 'utf8')) || '[]'); }
+  catch (err) { if (err.code === 'ENOENT') return []; throw err; }
 }
-
-export async function writePosts(posts) {
-  await fs.mkdir(path.dirname(dbPath), { recursive: true });
-  await fs.writeFile(dbPath, JSON.stringify(posts, null, 2));
+async function persist(posts) {
+  await fs.mkdir(path.dirname(dbPath), {recursive:true});
+  const temp = dbPath + '.' + randomUUID() + '.tmp';
+  try { await fs.writeFile(temp, JSON.stringify(posts,null,2)); await fs.rename(temp,dbPath); }
+  finally { await fs.rm(temp,{force:true}); }
 }
-
-export async function addPost(post) {
-  const posts = await readPosts();
-  posts.unshift(post);
-  await writePosts(posts);
-  return post;
-}
-
-export async function updatePost(id, patch) {
-  const posts = await readPosts();
-  const index = posts.findIndex((p) => p.id === id);
-  if (index === -1) return null;
-  posts[index] = { ...posts[index], ...patch, updatedAt: new Date().toISOString() };
-  await writePosts(posts);
-  return posts[index];
-}
+export function writePosts(posts) { return serial(() => persist(posts)); }
+export function addPost(post) { return serial(async () => { const posts=await readPosts(); posts.unshift(post); await persist(posts); return post; }); }
+export function updatePost(id,patch) { return serial(async () => { const posts=await readPosts(); const i=posts.findIndex(p=>p.id===id); if(i<0)return null; posts[i]={...posts[i],...patch,updatedAt:new Date().toISOString()}; await persist(posts); return posts[i]; }); }
+// Serialize the entire simulated attempt to prevent duplicate execution for the same saved post.
+export function simulateOnce(id, publish) { return serial(async () => {
+  const posts=await readPosts(); const i=posts.findIndex(p=>p.id===id);
+  if(i<0)return {code:404,error:'Post not found'};
+  const post=posts[i];
+  if(['published','simulated','simulation_failed'].includes(post.status))return {code:200,post};
+  if(post.status!=='ready')return {code:409,error:'Only ready posts can be simulated.'};
+  const results=await publish(post);
+  const failed=results.some(r=>r.status==='error'||r.status==='skipped');
+  posts[i]={...post,status:failed?'simulation_failed':'simulated',publishResults:results,attemptedAt:new Date().toISOString(),updatedAt:new Date().toISOString()};
+  await persist(posts); return {code:200,post:posts[i]};
+}); }

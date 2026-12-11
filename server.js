@@ -7,7 +7,7 @@ import multer from 'multer';
 import path from 'path';
 import { nanoid } from 'nanoid';
 import { fileURLToPath } from 'url';
-import { addPost, readPosts, updatePost } from './src/store.js';
+import { addPost, readPosts, simulateOnce } from './src/store.js';
 import { publishToSelectedPlatforms } from './src/services/publisher.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -64,12 +64,15 @@ app.post('/api/posts', upload.single('media'), async (req, res, next) => {
   let saved = false;
   try {
     const platforms = JSON.parse(req.body.platforms || '[]');
+    if (!Array.isArray(platforms) || platforms.some(p => !['facebook','instagram','tiktok','youtube','x'].includes(p))) throw new Error('Invalid platform selection.');
+    if (!['draft','ready','scheduled'].includes(req.body.status || 'draft')) throw new Error('Invalid post status.');
+    if (req.body.status === 'ready' && !platforms.length) throw new Error('Select at least one platform.');
     const post = {
       id: nanoid(),
       caption: req.body.caption || '',
       hashtags: req.body.hashtags || '',
       status: req.body.status || 'draft',
-      platforms,
+      platforms: [...new Set(platforms)],
       scheduleAt: req.body.scheduleAt || null,
       platformCaptions: JSON.parse(req.body.platformCaptions || '{}'),
       media: req.file
@@ -117,18 +120,8 @@ app.post('/api/posts', upload.single('media'), async (req, res, next) => {
 
 app.post('/api/posts/:id/publish', async (req, res, next) => {
   try {
-    const posts = await readPosts();
-    const post = posts.find((p) => p.id === req.params.id);
-    if (!post) return res.status(404).json({ error: 'Post not found' });
-
-    const results = await publishToSelectedPlatforms(post);
-    const updated = await updatePost(post.id, {
-      status: 'published',
-      publishResults: results,
-      publishedAt: new Date().toISOString()
-    });
-
-    res.json(updated);
+    const outcome = await simulateOnce(req.params.id, publishToSelectedPlatforms);
+    res.status(outcome.code).json(outcome.post || {error: outcome.error});
   } catch (err) {
     next(err);
   }

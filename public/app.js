@@ -295,7 +295,7 @@ async function submit(draft) {
         { method: "POST" },
       );
       notice(
-        "Simulation complete — no social media content was published.\n" +
+        (result.status === "simulation_failed" ? "Simulation encountered errors" : "Simulation complete") + " — no social media content was published.\n" +
           (result.publishResults || [])
             .map(
               (r) => `${platforms[r.platform]?.[0] || r.platform}: ${r.status} — ${r.message || ""}`,
@@ -322,7 +322,7 @@ async function submit(draft) {
 $("saveDraft").onclick = () => submit(true);
 $("publish").onclick = () => submit(false);
 function status(p) {
-  return p.status === "published" ? "Publish attempt (simulation)" : p.status;
+  return ({published: "Publish attempt (legacy simulation)", simulated: "Simulation complete", simulation_failed: "Simulation failed"})[p.status] || p.status;
 }
 function showPosts(root, list) {
   root.replaceChildren();
@@ -392,7 +392,7 @@ function renderView() {
       ["Scheduled", posts.filter((p) => p.status === "scheduled").length],
       [
         "Publish attempts",
-        posts.filter((p) => p.status === "published").length,
+        posts.filter((p) => ["published", "simulated", "simulation_failed"].includes(p.status)).length,
       ],
     ]) {
       const s = el("div", "stat");
