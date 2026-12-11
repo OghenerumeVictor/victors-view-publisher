@@ -193,7 +193,7 @@ function scheduleUI() {
   $("scheduleAt").disabled = !later();
   $("publish").textContent = later()
     ? "Save Scheduled Post"
-    : "➤ Publish to All";
+    : accountStatus?.mode === "live" ? "➤ Publish live to Facebook" : "➤ Simulate publishing";
 }
 document
   .querySelectorAll("input[name=schedule]")
@@ -279,6 +279,15 @@ async function submit(draft) {
     notice("Choose a future date and time.", true);
     return;
   }
+  const live = accountStatus?.mode === "live";
+  if (!draft && !later()) {
+    if (!accountStatus) { notice("Connection status unavailable. Refresh Connected Accounts.", true); return; }
+    if (live) {
+      if (!accountStatus.connected) { notice("Facebook connection is not verified.", true); return; }
+      if (file || selected().length !== 1 || selected()[0] !== "facebook") { notice("Live mode supports Facebook text only. Deselect other platforms and remove media.", true); return; }
+      if (!window.confirm("Publish this text publicly to " + (accountStatus.pageName || "Facebook") + " now?")) return;
+    }
+  }
   busy = true;
   $("saveDraft").disabled = $("publish").disabled = true;
   let created = null;
@@ -292,13 +301,13 @@ async function submit(draft) {
     else {
       const result = await api(
         `/api/posts/${encodeURIComponent(created.id)}/publish`,
-        { method: "POST" },
+        { method: "POST", headers: {"Content-Type":"application/json"}, body: JSON.stringify({mode: live ? "live" : "simulation", confirmed: live}) },
       );
       notice(
-        (result.status === "simulation_failed" ? "Simulation encountered errors" : "Simulation complete") + " — no social media content was published.\n" +
+        (live ? status(result) + "\n" : (result.status === "simulation_failed" ? "Simulation encountered errors" : "Simulation complete") + " — no social media content was published.\n") +
           (result.publishResults || [])
             .map(
-              (r) => `${platforms[r.platform]?.[0] || r.platform}: ${r.status} — ${r.message || ""}`,
+              (r) => `${platforms[r.platform]?.[0] || r.platform}: ${r.status} — ${r.message || ""}${r.postId ? " · ID: " + r.postId : ""}`,
             )
             .join("\n"),
       );
@@ -322,7 +331,7 @@ async function submit(draft) {
 $("saveDraft").onclick = () => submit(true);
 $("publish").onclick = () => submit(false);
 function status(p) {
-  return ({published: "Publish attempt (legacy simulation)", simulated: "Simulation complete", simulation_failed: "Simulation failed"})[p.status] || p.status;
+  return ({published: "Publish attempt (legacy simulation)", simulated: "Simulation complete", simulation_failed: "Simulation failed", live_published: "Facebook accepted post", live_failed: "Live publishing failed", live_unknown: "Outcome uncertain — check Facebook", live_pending: "Live attempt pending or interrupted — check Facebook"})[p.status] || p.status;
 }
 function showPosts(root, list) {
   root.replaceChildren();
@@ -354,7 +363,7 @@ function showPosts(root, list) {
         el(
           "small",
           "",
-          p.publishResults.map((r) => `${r.platform}: ${r.status} — ${r.message || ""}`).join(" · "),
+          p.publishResults.map((r) => `${r.platform}: ${r.status} — ${r.message || ""}${r.postId ? " · ID: " + r.postId : ""}`).join(" · "),
         ),
       );
     root.append(row);
@@ -392,7 +401,7 @@ function renderView() {
       ["Scheduled", posts.filter((p) => p.status === "scheduled").length],
       [
         "Publish attempts",
-        posts.filter((p) => ["published", "simulated", "simulation_failed"].includes(p.status)).length,
+        posts.filter((p) => ["published", "simulated", "simulation_failed", "live_published", "live_failed", "live_unknown", "live_pending"].includes(p.status)).length,
       ],
     ]) {
       const s = el("div", "stat");
@@ -444,7 +453,7 @@ function renderView() {
       el(
         "p",
         "",
-        "Simulation mode · API integration settings will be added in later phases.",
+        accountStatus?.mode === "live" ? "Live mode · Facebook text only" : "Simulation mode · No public posts",
       ),
     );
 }
@@ -475,6 +484,13 @@ loadPosts();
 
 async function loadAccounts() {
   try { const accounts = await api("/api/accounts"); accountStatus = accounts.find(a => a.platform === "facebook"); } catch { accountStatus = null; }
+  const modeText=accountStatus?.mode === "live" ? "Live mode · Facebook text only" : accountStatus ? "Simulation mode" : "Connection status unavailable";
+  document.querySelector(".mode").textContent = "● " + modeText;
+  const sidebarMode=document.querySelector(".local small");
+  if(sidebarMode) sidebarMode.textContent=modeText;
+  const facebookLabel=document.querySelector('.platform input[value="facebook"]')?.closest(".platform")?.querySelector("small");
+  if(facebookLabel)facebookLabel.textContent=accountStatus?.connected ? "Page verified · text only" : "Not connected";
+  scheduleUI();
   if (view === "accounts") renderView();
 }
 loadAccounts();

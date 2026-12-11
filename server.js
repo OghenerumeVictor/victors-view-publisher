@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import { facebookStatus } from './src/services/facebook.js';
+import {liveConfig, verifyFacebook, publishLiveText, validateLiveText} from './src/services/facebook-live.js';
 import express from 'express';
 import fs from 'node:fs/promises';
 import { analyzeMedia, optimizeVideo } from './src/services/media.js';
@@ -7,7 +8,7 @@ import multer from 'multer';
 import path from 'path';
 import { nanoid } from 'nanoid';
 import { fileURLToPath } from 'url';
-import { addPost, readPosts, simulateOnce } from './src/store.js';
+import { addPost, readPosts, simulateOnce, liveOnce } from './src/store.js';
 import { publishToSelectedPlatforms } from './src/services/publisher.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -37,6 +38,7 @@ const upload = multer({
 
 // Local-only, same-origin API.
 app.use((req,res,next) => {
+  if (![`localhost:${PORT}`, `127.0.0.1:${PORT}`].includes(req.headers.host)) return res.status(403).json({error:'Host not allowed'});
   if (req.headers.origin && req.headers.origin !== `http://localhost:${PORT}` && req.headers.origin !== `http://127.0.0.1:${PORT}`) return res.status(403).json({error:'Origin not allowed'});
   if (req.headers['sec-fetch-site'] === 'cross-site') return res.status(403).json({error:'Cross-site request not allowed'});
   next();
@@ -49,7 +51,7 @@ app.get('/api/health', (_req, res) => {
   res.json({ ok: true, app: "Victor's View Publisher", mode: 'local' });
 });
 
-app.get('/api/accounts', (_req, res) => res.json([facebookStatus()]));
+app.get('/api/accounts', async (_req, res) => res.json([liveConfig().enabled ? await verifyFacebook() : facebookStatus()]));
 
 app.get('/api/posts', async (_req, res, next) => {
   try {
@@ -120,7 +122,12 @@ app.post('/api/posts', upload.single('media'), async (req, res, next) => {
 
 app.post('/api/posts/:id/publish', async (req, res, next) => {
   try {
-    const outcome = await simulateOnce(req.params.id, publishToSelectedPlatforms);
+    const config=liveConfig();
+    const mode=req.body?.mode;
+    if(config.enabled && mode!=='live') return res.status(409).json({error:'Live mode requires explicit confirmation. Refresh the dashboard.'});
+    if(!config.enabled && mode==='live') return res.status(409).json({error:'Live publishing is disabled.'});
+    if(config.enabled && (req.body?.confirmed!==true || ![`http://localhost:${PORT}`,`http://127.0.0.1:${PORT}`].includes(req.headers.origin))) return res.status(403).json({error:'Live publishing requires same-origin confirmation.'});
+    const outcome = config.enabled ? await liveOnce(req.params.id, post=>publishLiveText(post,{config}), validateLiveText) : await simulateOnce(req.params.id, publishToSelectedPlatforms);
     res.status(outcome.code).json(outcome.post || {error: outcome.error});
   } catch (err) {
     next(err);
