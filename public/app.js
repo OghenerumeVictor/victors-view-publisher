@@ -1,114 +1,470 @@
-const mediaInput = document.querySelector('#mediaInput');
-const mediaPreview = document.querySelector('#mediaPreview');
-const caption = document.querySelector('#caption');
-const hashtags = document.querySelector('#hashtags');
-const charCount = document.querySelector('#charCount');
-const platformPreviews = document.querySelector('#platformPreviews');
-const saveDraft = document.querySelector('#saveDraft');
-const publish = document.querySelector('#publish');
-const postHistory = document.querySelector('#postHistory');
-
-const platformLabels = {
-  facebook: 'Facebook',
-  instagram: 'Instagram',
-  tiktok: 'TikTok',
-  youtube: 'YouTube Shorts',
-  x: 'X / Twitter'
+"use strict";
+const $ = (id) => document.getElementById(id);
+const platforms = {
+  facebook: ["Facebook", "f"],
+  instagram: ["Instagram", "◎"],
+  tiktok: ["TikTok", "♪"],
+  youtube: ["YouTube Shorts", "▶"],
+  x: ["X / Twitter", "𝕏"],
 };
-
-let selectedFile = null;
-let selectedMediaUrl = '';
-
-function getSelectedPlatforms() {
-  return [...document.querySelectorAll('.platform input:checked')].map((input) => input.value);
+let file = null,
+  url = "",
+  posts = [],
+  view = "create",
+  busy = false,
+  custom = {};
+const el = (tag, cls, text) => {
+  const n = document.createElement(tag);
+  if (cls) n.className = cls;
+  if (text !== undefined) n.textContent = text;
+  return n;
+};
+const selected = () =>
+  [...document.querySelectorAll(".platform input:checked")].map((n) => n.value);
+function icon(p) {
+  return el("span", `platform-icon ${p}`, platforms[p][1]);
 }
-
-function mediaElement(url = selectedMediaUrl) {
-  if (!url) return '<span>Media</span>';
-  const isVideo = selectedFile?.type?.startsWith('video/') || url.match(/\.(mp4|mov|webm)$/i);
-  return isVideo ? `<video src="${url}" muted></video>` : `<img src="${url}" alt="Preview" />`;
+for (const [p, [name]] of Object.entries(platforms)) {
+  const label = el("label", "platform");
+  const input = el("input");
+  input.type = "checkbox";
+  input.value = p;
+  input.checked = true;
+  label.append(
+    input,
+    icon(p),
+    el("b", "", name),
+    el("small", "", "Not connected"),
+  );
+  $("platformGrid").append(label);
+  input.addEventListener("change", () => {
+    renderCustom();
+    preview();
+  });
 }
-
-function updatePreview() {
-  charCount.textContent = `${caption.value.length} characters`;
-  const copy = `${caption.value || 'Your caption preview will appear here.'} ${hashtags.value || ''}`.trim();
-  platformPreviews.innerHTML = getSelectedPlatforms().map((platform) => `
-    <div class="preview-card">
-      <div class="head"><span>${platformLabels[platform]}</span><span class="green">● Connected</span></div>
-      <div class="preview-content">
-        <div class="preview-thumb">${mediaElement()}</div>
-        <div class="preview-copy">
-          <b>Victor's View</b>
-          <p>${copy.slice(0, 160)}${copy.length > 160 ? '...' : ''}</p>
-          <div class="metrics">Just now · Preview mode</div>
-        </div>
-      </div>
-    </div>`).join('');
+function media(controls = false) {
+  if (!file) return el("span", "", "Media preview");
+  const n = el(file.type.startsWith("video/") ? "video" : "img");
+  n.src = url;
+  if (n.tagName === "VIDEO") {
+    n.muted = true;
+    n.playsInline = true;
+    n.controls = controls;
+    n.preload = "metadata";
+  } else n.alt = "Selected media";
+  return n;
 }
-
-mediaInput.addEventListener('change', () => {
-  selectedFile = mediaInput.files[0];
-  if (!selectedFile) return;
-  selectedMediaUrl = URL.createObjectURL(selectedFile);
-  mediaPreview.innerHTML = mediaElement(selectedMediaUrl);
-  updatePreview();
-});
-
-caption.addEventListener('input', updatePreview);
-hashtags.addEventListener('input', updatePreview);
-document.querySelectorAll('.platform input').forEach((input) => input.addEventListener('change', updatePreview));
-
-async function createPost(status) {
+function notice(text, error = false) {
+  $("notice").hidden = false;
+  $("notice").textContent = text;
+  $("notice").classList.toggle("error", error);
+}
+function setFile(next) {
+  if (busy) return;
+  if (next && (!/^(image|video)\//.test(next.type) || next.size > 10 * 1024 ** 3)) {
+    notice("Choose an image or video no larger than 10 GiB.", true);
+    return;
+  }
+  if (url) URL.revokeObjectURL(url);
+  file = next;
+  url = file ? URL.createObjectURL(file) : "";
+  $("mediaPreview").replaceChildren(media(true));
+  $("uploadProgress").value = 0;
+  $("uploadText").textContent = file ? "Ready to upload — click Save Draft or Publish to All." : "Ready — select media and save a post to begin uploading.";
+  $("removeMedia").disabled = !file;
+  $("fileInfo").textContent = file
+    ? `${file.name} · ${(file.size / 1024 ** 2).toFixed(2)} MB`
+    : "";
+  $("mediaDetails").textContent = "";
+  $("optimize").disabled = !file || !file.type.startsWith("video/");
+  if ($("optimize").disabled) $("optimize").checked = false;
+  const current = file;
+  const node = $("mediaPreview").firstElementChild;
+  if (node?.tagName === "VIDEO") node.addEventListener("loadedmetadata", () => {
+    if (file === current) $("mediaDetails").textContent = `${node.videoWidth} × ${node.videoHeight} · ${Math.round(node.duration)} seconds`;
+  });
+  if (node?.tagName === "IMG") node.addEventListener("load", () => {
+    if (file === current) $("mediaDetails").textContent = `${node.naturalWidth} × ${node.naturalHeight}`;
+  });
+  preview();
+}
+$("chooseMedia").onclick = () => $("mediaInput").click();
+$("mediaInput").onchange = (e) => {
+  if (e.target.files[0]) setFile(e.target.files[0]);
+  e.target.value = "";
+};
+$("removeMedia").onclick = () => setFile(null);
+for (const event of ["dragenter", "dragover"])
+  $("dropzone").addEventListener(event, (e) => {
+    e.preventDefault();
+    $("dropzone").classList.add("drag");
+  });
+for (const event of ["dragleave", "drop"])
+  $("dropzone").addEventListener(event, (e) => {
+    e.preventDefault();
+    $("dropzone").classList.remove("drag");
+    if (event === "drop" && e.dataTransfer.files[0])
+      setFile(e.dataTransfer.files[0]);
+  });
+function renderCustom() {
+  const root = $("customFields");
+  root.hidden = !$("customizeToggle").checked;
+  root.replaceChildren();
+  if (root.hidden) return;
+  for (const p of selected()) {
+    const label = el("label", "", platforms[p][0] + " caption");
+    const input = el("textarea");
+    input.placeholder = "Leave blank to use global caption";
+    input.value = custom[p] || "";
+    input.oninput = () => {
+      custom[p] = input.value;
+      preview();
+    };
+    label.append(input);
+    root.append(label);
+  }
+}
+function effective(p) {
+  return $("customizeToggle").checked && custom[p]?.trim()
+    ? custom[p]
+    : $("caption").value;
+}
+function preview() {
+  const root = $("platformPreviews");
+  root.replaceChildren();
+  $("charCount").textContent = `${$("caption").value.length} characters`;
+  $("selectionCount").textContent = `${selected().length} selected`;
+  for (const p of selected()) {
+    const card = el("article", "preview-card");
+    card.dataset.platform = p;
+    const head = el("div", "head");
+    head.append(
+      icon(p),
+      el("span", "", platforms[p][0]),
+      el("small", "", "Preview"),
+    );
+    const body = el("div", "preview-content");
+    const thumb = el("div", "preview-thumb");
+    thumb.append(media());
+    const copy = el("div", "preview-copy");
+    copy.append(
+      el("b", "", "Victor’s View"),
+      el(
+        "p",
+        "",
+        [effective(p), $("hashtags").value].filter(Boolean).join("\n") ||
+          "Your caption will appear here.",
+      ),
+      el("small", "", "Illustrative · Not published"),
+    );
+    body.append(thumb, copy);
+    card.append(head, body);
+    root.append(card);
+  }
+  if (!selected().length)
+    root.append(el("p", "empty", "Select a platform to see its preview."));
+}
+$("caption").oninput = preview;
+$("hashtags").oninput = preview;
+$("customizeToggle").onchange = () => {
+  renderCustom();
+  preview();
+};
+document.querySelectorAll("[data-insert]").forEach(
+  (b) =>
+    (b.onclick = () => {
+      const c = $("caption");
+      c.setRangeText(b.dataset.insert, c.selectionStart, c.selectionEnd, "end");
+      c.focus();
+      preview();
+    }),
+);
+$("previewMode").onclick = () => {
+  const on = $("previewPanel").classList.toggle("mobile");
+  $("previewMode").setAttribute("aria-pressed", String(on));
+  $("previewMode").textContent = on ? "▣ Compact" : "▯ Mobile";
+};
+$("previewPost").onclick = () =>
+  $("previewPanel").scrollIntoView({ behavior: "smooth", block: "start" });
+const later = () =>
+  document.querySelector("input[name=schedule]:checked").value === "later";
+function scheduleUI() {
+  $("scheduleAt").disabled = !later();
+  $("publish").textContent = later()
+    ? "Save Scheduled Post"
+    : "➤ Publish to All";
+}
+document
+  .querySelectorAll("input[name=schedule]")
+  .forEach((n) => (n.onchange = scheduleUI));
+async function api(path, options) {
+  const res = await fetch(path, options);
+  let data;
+  try {
+    data = await res.json();
+  } catch {
+    throw Error(`Server returned HTTP ${res.status} instead of JSON.`);
+  }
+  if (!res.ok) throw Error(data.error || `Request failed (${res.status})`);
+  return data;
+}
+async function create(status) {
   const form = new FormData();
-  if (mediaInput.files[0]) form.append('media', mediaInput.files[0]);
-  form.append('caption', caption.value);
-  form.append('hashtags', hashtags.value);
-  form.append('status', status);
-  form.append('platforms', JSON.stringify(getSelectedPlatforms()));
-  const scheduleChoice = document.querySelector('input[name="schedule"]:checked').value;
-  form.append('scheduleAt', scheduleChoice === 'later' ? document.querySelector('#scheduleAt').value : '');
-  form.append('platformCaptions', JSON.stringify({}));
-
-  const res = await fetch('/api/posts', { method: 'POST', body: form });
-  if (!res.ok) throw new Error((await res.json()).error || 'Could not create post');
-  return res.json();
+  if (file) form.append("media", file);
+  form.append("caption", $("caption").value);
+  form.append("hashtags", $("hashtags").value);
+  form.append("status", status);
+  form.append("platforms", JSON.stringify(selected()));
+  form.append(
+    "scheduleAt",
+    later() && $("scheduleAt").value
+      ? new Date($("scheduleAt").value).toISOString()
+      : "",
+  );
+  form.append(
+    "platformCaptions",
+    JSON.stringify(
+      Object.fromEntries(
+        selected()
+          .filter((p) => $("customizeToggle").checked && custom[p]?.trim())
+          .map((p) => [p, custom[p]]),
+      ),
+    ),
+  );
+  form.append("optimize", String($("optimize").checked));
+  $("uploadState").classList.add("upload-active");
+  $("uploadProgress").value = 0;
+  $("uploadText").textContent = "Uploading to local storage…";
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", "/api/posts");
+    xhr.upload.onprogress = e => {
+      if (e.lengthComputable) {
+        const percent = Math.round(e.loaded / e.total * 100);
+        $("uploadProgress").value = percent;
+        $("uploadText").textContent = `Local upload: ${percent}%`;
+      }
+    };
+    xhr.upload.onload = () => { $("uploadProgress").value = 100; $("uploadText").textContent = "Transfer complete — analyzing / processing and saving…"; };
+    xhr.onload = () => {
+      try {
+        const data = JSON.parse(xhr.responseText);
+        if (xhr.status < 200 || xhr.status >= 300) throw Error(data.error || `HTTP ${xhr.status}`);
+        $("uploadProgress").value = 100;
+        $("uploadText").textContent = "Saved locally";
+        resolve(data);
+      } catch (e) { reject(e); }
+    };
+    xhr.onerror = () => reject(Error("Local upload failed. Check server and disk space."));
+    xhr.onabort = () => reject(Error("Upload canceled."));
+    xhr.send(form);
+  });
 }
-
-saveDraft.addEventListener('click', async () => {
-  try {
-    const post = await createPost('draft');
-    alert('Draft saved locally.');
-    await loadPosts();
-  } catch (err) {
-    alert(err.message);
+async function submit(draft) {
+  if (busy) return;
+  if (!file && !$("caption").value.trim()) {
+    notice("Add a caption or media first.", true);
+    return;
   }
-});
-
-publish.addEventListener('click', async () => {
-  try {
-    const post = await createPost('ready');
-    const res = await fetch(`/api/posts/${post.id}/publish`, { method: 'POST' });
-    if (!res.ok) throw new Error((await res.json()).error || 'Could not publish post');
-    const updated = await res.json();
-    const summary = updated.publishResults.map((r) => `${r.platform}: ${r.status}`).join('\n');
-    alert(`Publish flow complete.\n\n${summary}\n\nNote: Without API credentials, this runs in dry-run mode.`);
-    await loadPosts();
-  } catch (err) {
-    alert(err.message);
+  if (!draft && !selected().length) {
+    notice("Select at least one platform.", true);
+    return;
   }
-});
-
+  if (
+    !draft &&
+    later() &&
+    (!$("scheduleAt").value || new Date($("scheduleAt").value) <= new Date())
+  ) {
+    notice("Choose a future date and time.", true);
+    return;
+  }
+  busy = true;
+  $("saveDraft").disabled = $("publish").disabled = true;
+  let created = null;
+  try {
+    created = await create(draft ? "draft" : later() ? "scheduled" : "ready");
+    if (draft) notice("Draft saved locally.");
+    else if (later())
+      notice(
+        "Scheduled post saved locally. Automatic delivery is not enabled.",
+      );
+    else {
+      const result = await api(
+        `/api/posts/${encodeURIComponent(created.id)}/publish`,
+        { method: "POST" },
+      );
+      notice(
+        "Simulation complete — no social media content was published.\n" +
+          (result.publishResults || [])
+            .map(
+              (r) => `${platforms[r.platform]?.[0] || r.platform}: ${r.status}`,
+            )
+            .join("\n"),
+      );
+    }
+    if (created.media?.optimized) $("uploadText").textContent += ` · Optimized MP4: ${(created.media.optimized.size / 1024**2).toFixed(1)} MiB`;
+    if (created.media?.warning) $("uploadText").textContent += ` · ${created.media.warning}`;
+    await loadPosts();
+  } catch (e) {
+    $("uploadText").textContent = created ? "Saved locally; later operation failed." : "Upload or save failed.";
+    $("uploadProgress").value = created ? 100 : 0;
+    notice(
+      (created ? "Post was saved, but a later step failed: " : "") + e.message,
+      true,
+    );
+  } finally {
+    busy = false;
+    $("uploadState").classList.remove("upload-active");
+    $("saveDraft").disabled = $("publish").disabled = false;
+  }
+}
+$("saveDraft").onclick = () => submit(true);
+$("publish").onclick = () => submit(false);
+function status(p) {
+  return p.status === "published" ? "Publish attempt (simulation)" : p.status;
+}
+function showPosts(root, list) {
+  root.replaceChildren();
+  if (!list.length) {
+    root.append(el("p", "empty", "No posts yet."));
+    return;
+  }
+  for (const p of list) {
+    const row = el("div", "post-row");
+    row.append(
+      el("strong", "", status(p)),
+      el("div", "", p.caption || "No caption"),
+      el(
+        "small",
+        "",
+        `${new Date(p.createdAt).toLocaleString()} · ${(p.platforms || []).map((k) => platforms[k]?.[0] || k).join(", ")}`,
+      ),
+    );
+    if (p.scheduleAt)
+      row.append(
+        el(
+          "small",
+          "",
+          "Scheduled: " + new Date(p.scheduleAt).toLocaleString(),
+        ),
+      );
+    if (p.publishResults?.length)
+      row.append(
+        el(
+          "small",
+          "",
+          p.publishResults.map((r) => `${r.platform}: ${r.status}`).join(" · "),
+        ),
+      );
+    root.append(row);
+  }
+}
+const titles = {
+  dashboard: "Dashboard",
+  create: "Create Post",
+  drafts: "Drafts",
+  scheduled: "Scheduled Posts",
+  analytics: "Analytics",
+  accounts: "Connected Accounts",
+  settings: "Settings",
+};
+function renderView() {
+  const root = $("otherView");
+  $("composer").hidden = view !== "create";
+  root.hidden = view === "create";
+  $("pageTitle").textContent = titles[view];
+  $("pageSubtitle").textContent =
+    view === "create"
+      ? "Publish to multiple social media platforms at once."
+      : "Your local publishing workspace.";
+  document.querySelectorAll("[data-view]").forEach((b) => {
+    b.classList.toggle("active", b.dataset.view === view);
+    if (b.dataset.view === view) b.setAttribute("aria-current", "page");
+    else b.removeAttribute("aria-current");
+  });
+  if (view === "create") return;
+  root.replaceChildren();
+  if (view === "dashboard" || view === "analytics") {
+    const stats = el("div", "stats");
+    for (const [label, count] of [
+      ["Drafts", posts.filter((p) => p.status === "draft").length],
+      ["Scheduled", posts.filter((p) => p.status === "scheduled").length],
+      [
+        "Publish attempts",
+        posts.filter((p) => p.status === "published").length,
+      ],
+    ]) {
+      const s = el("div", "stat");
+      s.append(el("b", "", String(count)), el("small", "", label));
+      stats.append(s);
+    }
+    root.append(
+      stats,
+      el(
+        "p",
+        "empty",
+        "Local activity only. Live engagement metrics are not available.",
+      ),
+    );
+    if (view === "dashboard") {
+      const list = el("div");
+      root.append(list);
+      showPosts(list, posts);
+    }
+  } else if (view === "drafts" || view === "scheduled") {
+    showPosts(
+      root,
+      posts.filter(
+        (p) => p.status === (view === "drafts" ? "draft" : "scheduled"),
+      ),
+    );
+    if (view === "scheduled")
+      root.append(el("p", "empty", "Automatic publishing is not enabled."));
+  } else if (view === "accounts") {
+    for (const [p, [name]] of Object.entries(platforms)) {
+      const row = el("div", "post-row");
+      row.append(
+        icon(p),
+        el("strong", "", name),
+        el("small", "", "Not connected · Official integration planned"),
+      );
+      root.append(row);
+    }
+  } else
+    root.append(
+      el(
+        "p",
+        "",
+        "Local time zone: " + Intl.DateTimeFormat().resolvedOptions().timeZone,
+      ),
+      el(
+        "p",
+        "",
+        "Simulation mode · API integration settings will be added in later phases.",
+      ),
+    );
+}
 async function loadPosts() {
-  const res = await fetch('/api/posts');
-  const posts = await res.json();
-  postHistory.innerHTML = posts.length ? posts.slice(0, 8).map((post) => `
-    <div class="post-row">
-      <strong>${post.status.toUpperCase()}</strong> — ${post.caption.slice(0, 90) || 'No caption'}
-      <small>${new Date(post.createdAt).toLocaleString()} · ${(post.platforms || []).join(', ') || 'No platforms selected'}</small>
-    </div>
-  `).join('') : '<p>No posts yet. Create your first draft.</p>';
+  try {
+    posts = await api("/api/posts");
+    if (!Array.isArray(posts)) throw Error("Invalid post history.");
+    showPosts($("postHistory"), posts.slice(0, 8));
+    if (view !== "create") renderView();
+  } catch (e) {
+    $("postHistory").textContent = "Could not load posts: " + e.message;
+    if (view !== "create")
+      $("otherView").textContent = "Could not load posts: " + e.message;
+  }
 }
-
-caption.value = `Arsenal's latest performance gave us plenty to talk about. Here is my quick tactical breakdown. What did you notice? 👇`;
-updatePreview();
+document.querySelectorAll("[data-view]").forEach(
+  (b) =>
+    (b.onclick = () => {
+      view = b.dataset.view;
+      renderView();
+    }),
+);
+$("refreshPosts").onclick = loadPosts;
+$("optimize").disabled = true;
+preview();
+scheduleUI();
 loadPosts();

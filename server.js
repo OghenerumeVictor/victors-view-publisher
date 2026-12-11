@@ -1,6 +1,7 @@
 import 'dotenv/config';
 import express from 'express';
-import cors from 'cors';
+import fs from 'node:fs/promises';
+import { analyzeMedia, optimizeVideo } from './src/services/media.js';
 import multer from 'multer';
 import path from 'path';
 import { nanoid } from 'nanoid';
@@ -13,16 +14,19 @@ const __dirname = path.dirname(__filename);
 const app = express();
 const PORT = process.env.PORT || 3000;
 
+const uploadDir = path.join(__dirname, 'uploads');
+await fs.mkdir(uploadDir, { recursive: true });
+const MAX_BYTES = 10 * 1024 ** 3;
 const storage = multer.diskStorage({
   destination: (_req, _file, cb) => cb(null, path.join(__dirname, 'uploads')),
   filename: (_req, file, cb) => {
     const safeName = file.originalname.replace(/[^a-z0-9.\-_]/gi, '_').toLowerCase();
-    cb(null, `${Date.now()}-${safeName}`);
+    cb(null, `${nanoid()}-${safeName.slice(-100)}`);
   }
 });
 const upload = multer({
   storage,
-  limits: { fileSize: 1024 * 1024 * 1024 },
+  limits: { fileSize: MAX_BYTES, files: 1, fields: 12 },
   fileFilter: (_req, file, cb) => {
     const allowed = ['image/', 'video/'];
     if (allowed.some((type) => file.mimetype.startsWith(type))) cb(null, true);
@@ -30,7 +34,12 @@ const upload = multer({
   }
 });
 
-app.use(cors());
+// Local-only, same-origin API.
+app.use((req,res,next) => {
+  if (req.headers.origin && req.headers.origin !== `http://localhost:${PORT}` && req.headers.origin !== `http://127.0.0.1:${PORT}`) return res.status(403).json({error:'Origin not allowed'});
+  if (req.headers['sec-fetch-site'] === 'cross-site') return res.status(403).json({error:'Cross-site request not allowed'});
+  next();
+});
 app.use(express.json({ limit: '10mb' }));
 app.use('/uploads', express.static(path.join(__dirname, 'uploads')));
 app.use(express.static(path.join(__dirname, 'public')));
@@ -48,6 +57,8 @@ app.get('/api/posts', async (_req, res, next) => {
 });
 
 app.post('/api/posts', upload.single('media'), async (req, res, next) => {
+  let optimizedPath;
+  let saved = false;
   try {
     const platforms = JSON.parse(req.body.platforms || '[]');
     const post = {
@@ -72,9 +83,31 @@ app.post('/api/posts', upload.single('media'), async (req, res, next) => {
       publishResults: []
     };
 
+    if (req.file) {
+      try { post.media.metadata = await analyzeMedia(req.file.path); }
+      catch (err) {
+        if (err.code === 'ENOENT') post.media.warning = 'Install FFmpeg to enable media analysis.';
+        else throw new Error('Media could not be analyzed. Check the file format.');
+      }
+      if (req.body.optimize === 'true' && req.file.mimetype.startsWith('video/')) {
+        if (!post.media.metadata) throw new Error('FFmpeg and FFprobe are required for optimization.');
+        const free = await fs.statfs(uploadDir);
+        if (free.bavail * free.bsize < req.file.size + 256 * 1024 ** 2) throw new Error('Not enough free disk space for optimization.');
+        const name = `${nanoid()}-optimized.mp4`;
+        optimizedPath = path.join(uploadDir, name);
+        const output = await optimizeVideo(req.file.path, optimizedPath);
+        if (output.size < req.file.size) post.media.optimized = {...output, filename:name, url:`/uploads/${name}`, mimetype:'video/mp4'};
+        else { await fs.rm(optimizedPath,{force:true}); optimizedPath = undefined; post.media.warning = 'Optimized file was not smaller; original retained.'; }
+      }
+    }
     await addPost(post);
+    saved = true;
     res.status(201).json(post);
   } catch (err) {
+    if (!saved) {
+      if (req.file) await fs.rm(req.file.path,{force:true}).catch(console.error);
+      if (optimizedPath) await fs.rm(optimizedPath,{force:true}).catch(console.error);
+    }
     next(err);
   }
 });
@@ -100,9 +133,12 @@ app.post('/api/posts/:id/publish', async (req, res, next) => {
 
 app.use((err, _req, res, _next) => {
   console.error(err);
-  res.status(400).json({ error: err.message || 'Something went wrong' });
+  res.status(err.code === 'LIMIT_FILE_SIZE' ? 413 : 400).json({ error: err.code === 'LIMIT_FILE_SIZE' ? 'File exceeds 10 GiB local limit.' : err.message || 'Something went wrong' });
 });
 
-app.listen(PORT, () => {
+const server = app.listen(PORT, '127.0.0.1', () => {
   console.log(`Victor's View Publisher running at http://localhost:${PORT}`);
 });
+
+server.requestTimeout = 0; // Large local uploads; bound to loopback only.
+server.timeout = 0;
