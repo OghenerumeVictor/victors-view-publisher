@@ -1,0 +1,21 @@
+Victor's View Publisher — 3:30 Reel selection update
+
+Baseline: victors-view-current.zip + media-status update + advanced media-processing update.
+This patch replaces public/app.js, public/index.html, src/services/facebook-media.js,
+and tests/facebook-media.test.mjs. No dependency, database, token or FFmpeg changes.
+
+Stop the server, save/commit any local changes, inspect the ZIP, and extract in the
+project root. Run node --test tests/*.mjs (63 passed on reconstructed baseline,
+Node 22.16.0). Restart with npm start and refresh the browser.
+
+Reel selection validates vertical H.264 videos from 3 through 210 seconds inclusive,
+using the existing 500 MB and minimum resolution limits. Up to 90 seconds uses the
+dedicated Reel API; longer clips use the standard Video API. Actual Facebook Reel
+classification is not guaranteed. Invalid optimized and original media now have
+separate validation explanations. The original is used only if valid. A route is
+selected before any request; there is no automatic retry or second endpoint attempt.
+Accepted media remains pending publication verification.
+
+The existing 198.416667-second 122 MiB optimized file meets these local checks.
+Tests use synthetic metadata and mocked HTTP transport; no live publication tested.
+Review the diff before committing. The ZIP contains no actual .env or saved posts.
