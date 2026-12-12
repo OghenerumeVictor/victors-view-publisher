@@ -189,6 +189,16 @@ app.post('/api/posts', admitSave, async (req, res, next) => {
   }
 });
 
+app.get('/api/posts/:id/upload-progress', async (req,res,next)=>{
+  try{
+    const post=(await readPosts()).find(p=>p.id===req.params.id);
+    if(!post)return res.status(404).json({error:'Post not found'});
+    const progress=post.uploadProgress;
+    // No credentials, upload session IDs or remote response bodies in progress polling.
+    const {stage,method,transferredBytes,totalBytes}=progress||{};
+    res.set('Cache-Control','no-store').json({status:post.status,stage,method,transferredBytes,totalBytes});
+  }catch(err){next(err);}
+});
 app.post('/api/posts/:id/publish', async (req, res, next) => {
   try {
     const config=liveConfig();
@@ -196,7 +206,7 @@ app.post('/api/posts/:id/publish', async (req, res, next) => {
     if(config.enabled && mode!=='live') return res.status(409).json({error:'Live mode requires explicit confirmation. Refresh the dashboard.'});
     if(!config.enabled && mode==='live') return res.status(409).json({error:'Live publishing is disabled.'});
     if(config.enabled && (req.body?.confirmed!==true || ![`http://localhost:${PORT}`,`http://127.0.0.1:${PORT}`].includes(req.headers.origin))) return res.status(403).json({error:'Live publishing requires same-origin confirmation.'});
-    const outcome = config.enabled ? await liveOnce(req.params.id, post=>publishLivePost(post,{config,uploadDir}), validateLivePost) : await simulateOnce(req.params.id, publishToSelectedPlatforms);
+    const outcome = config.enabled ? await liveOnce(req.params.id, (post,checkpoint)=>publishLivePost(post,{config,uploadDir,onProgress:checkpoint}), validateLivePost) : await simulateOnce(req.params.id, publishToSelectedPlatforms);
     res.status(outcome.code).json(outcome.post || {error: outcome.error});
   } catch (err) {
     next(err);

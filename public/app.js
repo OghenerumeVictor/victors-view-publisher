@@ -321,12 +321,14 @@ async function submit(draft) {
       if (selected().length !== 1 || selected()[0] !== "facebook") { notice("Select Facebook only for live publishing.", true); return; }
       const kind = !file ? "text" : file.type.startsWith("image/") ? "image" : $("facebookVideoKind").value;
       if (!accountStatus.capabilities?.includes(kind)) { notice("This media type is not supported by the connected backend.", true); return; }
-      if (!window.confirm("Publish this " + kind + " publicly to " + (accountStatus.pageName || "Facebook") + " now?")) return;
+      const routeNote = kind === "reel" ? "\nReel selections over 90 seconds use the Video API (maximum 3:30); Facebook determines Reel classification." : "";
+      if (!window.confirm("Publish this " + kind + " publicly to " + (accountStatus.pageName || "Facebook") + " now?" + routeNote)) return;
     }
   }
   busy = true;
   $("saveDraft").disabled = $("publish").disabled = $("facebookVideoKind").disabled = true;
   let created = null;
+  let remoteTimer, remoteDone=false, remotePolling=false;
   try {
     created = await create(draft ? "draft" : later() ? "scheduled" : "ready");
     if (draft) notice("Draft saved locally.");
@@ -336,7 +338,24 @@ async function submit(draft) {
       );
     else {
       if (live) {
-        $("uploadText").textContent = "Saved locally — sending to Facebook; remote progress is not measured.";
+        $("uploadText").textContent = "Saved locally — sending to Facebook.";
+        const processing=$("processingState"), bar=$("processingProgress"), details=$("processingText");
+        processing.hidden=false;bar.removeAttribute('value');
+        $("processingTitle").textContent='Facebook upload';details.textContent='Waiting for upload session…';
+        const pollRemote=async()=>{
+          if(remoteDone||remotePolling)return;remotePolling=true;
+          try{
+            const j=await api(`/api/posts/${encodeURIComponent(created.id)}/upload-progress`);
+            if(remoteDone)return;
+            const labels={video_start:'Creating Facebook upload session',video_transfer:'Facebook chunked upload',video_finish:'Finalizing Facebook video',photo_upload:'Facebook photo upload',video_upload:'Facebook video upload',reel_start:'Creating Reel upload session',reel_upload:'Facebook Reel upload',reel_finish:'Finalizing Facebook Reel'};
+            $("processingTitle").textContent=labels[j.stage]||'Facebook upload';
+            const measured=Number.isFinite(j.transferredBytes)&&j.totalBytes>0;
+            if(measured){bar.value=Math.min(100,j.transferredBytes/j.totalBytes*100);details.textContent=`${Math.floor(bar.value)}% · ${formatBytes(j.transferredBytes)} / ${formatBytes(j.totalBytes)} acknowledged by Facebook`;}
+            else{bar.removeAttribute('value');details.textContent='Remote progress not measured for this request.';}
+            if(j.stage==='video_finish'||j.stage==='reel_finish')details.textContent+=' · Finalizing; publication not yet confirmed.';
+          }catch{}finally{remotePolling=false;}
+        };
+        remoteTimer=setInterval(pollRemote,750);
         notice("Sending to Facebook. Do not submit another copy while this attempt is pending.");
       }
       const result = await api(
@@ -366,6 +385,7 @@ async function submit(draft) {
       true,
     );
   } finally {
+    remoteDone=true;clearInterval(remoteTimer);$("processingState").hidden=true;
     busy = false;
     $("uploadState").classList.remove("upload-active");
     $("saveDraft").disabled = $("publish").disabled = $("facebookVideoKind").disabled = false;
@@ -409,6 +429,11 @@ function showPosts(root, list) {
           p.publishResults.map((r) => `${r.platform}: ${r.status} — ${r.message || ""}${r.postId ? " · Post ID: " + r.postId : ""}${r.mediaId ? " · Media ID: " + r.mediaId : ""}`).join(" · "),
         ),
       );
+    const progress=p.uploadProgress;
+    if(progress?.method==='chunked') {
+      const bytes=Number.isFinite(progress.transferredBytes)?` · ${formatBytes(progress.transferredBytes)} / ${formatBytes(progress.totalBytes)} acknowledged`:'';
+      row.append(el("small", "", `Chunked upload${bytes}${progress.mediaId?' · Media ID: '+progress.mediaId:''}`));
+    }
     if(p.mediaStatusMessage && p.status === "live_accepted") row.append(el("small", "", p.mediaStatusMessage));
     if(p.mediaStatusCheckedAt) row.append(el("small", "", "Status checked: " + new Date(p.mediaStatusCheckedAt).toLocaleString()));
     const r=p.publishResults?.[0];

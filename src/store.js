@@ -42,7 +42,14 @@ export function liveOnce(id,publish,validate) { return serial(async()=>{
   posts[i]={...post,status:'live_pending',attemptedAt:new Date().toISOString(),updatedAt:new Date().toISOString()};
   await persist(posts);
   let r;
-  try {r=await publish(post);}catch{r={platform:'facebook',status:'unknown',message:'Outcome uncertain. Check Facebook before creating another post.'};}
+  const checkpoint=async(progress)=>{
+    // Called only inside this serialized attempt, so the checkpoint is atomic
+    // and does not try to acquire the same store queue again.
+    const {stage,method,transferredBytes,totalBytes,mediaId,uploadSessionId}=progress;
+    posts[i]={...posts[i],uploadProgress:{stage,method,transferredBytes,totalBytes,mediaId,uploadSessionId},updatedAt:new Date().toISOString()};
+    await persist(posts);
+  };
+  try {r=await publish(post,checkpoint);}catch{r={platform:'facebook',status:'unknown',message:'Outcome uncertain. Check Facebook before creating another post.'};}
   const status=r.status==='published'?'live_published':r.status==='error'?'live_failed':r.status==='accepted'?'live_accepted':'live_unknown';
   posts[i]={...posts[i],status,publishResults:[r],updatedAt:new Date().toISOString(),...(status==='live_published'?{publishedAt:new Date().toISOString()}: {})};
   await persist(posts);return {code:200,post:posts[i]};
