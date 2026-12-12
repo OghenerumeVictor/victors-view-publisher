@@ -87,6 +87,7 @@ function setFile(next) {
   if (node?.tagName === "IMG") node.addEventListener("load", () => {
     if (file === current) $("mediaDetails").textContent = `${node.naturalWidth} × ${node.naturalHeight}`;
   });
+  $("facebookVideoFormat").hidden = !file?.type.startsWith("video/");
   preview();
 }
 $("chooseMedia").onclick = () => $("mediaInput").click();
@@ -209,6 +210,8 @@ async function api(path, options) {
   if (!res.ok) throw Error(data.error || `Request failed (${res.status})`);
   return data;
 }
+function formatBytes(n) { return Number.isFinite(n) ? (n/1024**2).toFixed(1)+" MiB" : "—"; }
+function formatTime(n) { return Number.isFinite(n) ? Math.floor(n/60)+"m "+Math.floor(n%60)+"s" : "—"; }
 async function create(status) {
   const form = new FormData();
   if (file) form.append("media", file);
@@ -232,13 +235,44 @@ async function create(status) {
       ),
     ),
   );
+  form.append("facebookVideoKind", $("facebookVideoKind").value);
   form.append("optimize", String($("optimize").checked));
   $("uploadState").classList.add("upload-active");
   $("uploadProgress").value = 0;
   $("uploadText").textContent = "Uploading to local storage…";
+  const jobId = crypto.randomUUID();
+  const cancel = $("cancelMediaJob"), processing = $("processingState"), bar = $("processingProgress"), details = $("processingText");
+  processing.hidden=true; cancel.hidden=false; cancel.disabled=false;
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
+    let done=false, polling=false, transferred=false, cancelRequested=false;
+    const settle=(err,data)=>{if(done)return;done=true;clearInterval(timer);cancel.hidden=true;cancel.onclick=null;processing.hidden=true;if(err)reject(err);else resolve(data);};
+    const poll=async()=>{
+      if(done||polling)return;polling=true;
+      try {
+        const j=await api(`/api/media-jobs/${jobId}`);
+        if(done)return;
+        if(!cancelRequested)cancel.disabled=!j.cancelable;
+        if(j.stage==='uploading')return;
+        processing.hidden=false;
+        if(j.percent==null)bar.removeAttribute('value');else bar.value=j.percent;
+        const names={hashing:'Checking for duplicate media',analyzing:'Analyzing media',compressing:'Compressing video',saving:'Saving post',canceling:'Canceling local processing',complete:'Saved locally',failed:'Processing failed',canceled:'Canceled'};
+        $("processingTitle").textContent=names[j.stage]||j.stage;
+        details.textContent=[j.percent==null?'':j.percent+'%',j.encoder==='h264_videotoolbox'?'Apple hardware encoder':j.encoder==='libx264'?'CPU encoder':'',j.originalBytes?'Original: '+formatBytes(j.originalBytes):'',j.outputBytes?'Output: '+formatBytes(j.outputBytes):'','Elapsed: '+formatTime(j.elapsedSeconds),j.stage==='compressing'&&j.etaSeconds!=null?'Encoding ETA: '+formatTime(j.etaSeconds):'',j.note||''].filter(Boolean).join(' · ');
+      }catch{}finally{polling=false;}
+    };
+    const timer=setInterval(poll,1000);
+    cancel.onclick=async()=>{
+      if(done||cancelRequested)return;cancelRequested=true;cancel.disabled=true;
+      try {
+        await api(`/api/media-jobs/${jobId}/cancel`,{method:'POST'});
+        if(!transferred)xhr.abort();else {$("processingTitle").textContent='Canceling local processing';processing.hidden=false;}
+      } catch(e){
+        if(!transferred && !done)xhr.abort();else if(!done){cancelRequested=false;cancel.disabled=false;details.textContent='Cancellation unavailable: '+e.message;}
+      }
+    };
     xhr.open("POST", "/api/posts");
+    xhr.setRequestHeader('X-Media-Job',jobId);
     xhr.upload.onprogress = e => {
       if (e.lengthComputable) {
         const percent = Math.round(e.loaded / e.total * 100);
@@ -246,18 +280,18 @@ async function create(status) {
         $("uploadText").textContent = `Local upload: ${percent}%`;
       }
     };
-    xhr.upload.onload = () => { $("uploadProgress").value = 100; $("uploadText").textContent = "Transfer complete — analyzing / processing and saving…"; };
+    xhr.upload.onload = () => { transferred=true; $("uploadProgress").value = 100; $("uploadText").textContent = "Transfer complete — local processing below."; poll(); };
     xhr.onload = () => {
       try {
         const data = JSON.parse(xhr.responseText);
         if (xhr.status < 200 || xhr.status >= 300) throw Error(data.error || `HTTP ${xhr.status}`);
         $("uploadProgress").value = 100;
         $("uploadText").textContent = "Saved locally";
-        resolve(data);
-      } catch (e) { reject(e); }
+        settle(null,data);
+      } catch (e) { settle(e); }
     };
-    xhr.onerror = () => reject(Error("Local upload failed. Check server and disk space."));
-    xhr.onabort = () => reject(Error("Upload canceled."));
+    xhr.onerror = () => settle(Error("Local upload failed. Check server and disk space; check history before resubmitting."));
+    xhr.onabort = () => settle(Error("Upload canceled."));
     xhr.send(form);
   });
 }
@@ -284,12 +318,14 @@ async function submit(draft) {
     if (!accountStatus) { notice("Connection status unavailable. Refresh Connected Accounts.", true); return; }
     if (live) {
       if (!accountStatus.connected) { notice("Facebook connection is not verified.", true); return; }
-      if (file || selected().length !== 1 || selected()[0] !== "facebook") { notice("Live mode supports Facebook text only. Deselect other platforms and remove media.", true); return; }
-      if (!window.confirm("Publish this text publicly to " + (accountStatus.pageName || "Facebook") + " now?")) return;
+      if (selected().length !== 1 || selected()[0] !== "facebook") { notice("Select Facebook only for live publishing.", true); return; }
+      const kind = !file ? "text" : file.type.startsWith("image/") ? "image" : $("facebookVideoKind").value;
+      if (!accountStatus.capabilities?.includes(kind)) { notice("This media type is not supported by the connected backend.", true); return; }
+      if (!window.confirm("Publish this " + kind + " publicly to " + (accountStatus.pageName || "Facebook") + " now?")) return;
     }
   }
   busy = true;
-  $("saveDraft").disabled = $("publish").disabled = true;
+  $("saveDraft").disabled = $("publish").disabled = $("facebookVideoKind").disabled = true;
   let created = null;
   try {
     created = await create(draft ? "draft" : later() ? "scheduled" : "ready");
@@ -299,19 +335,26 @@ async function submit(draft) {
         "Scheduled post saved locally. Automatic delivery is not enabled.",
       );
     else {
+      if (live) {
+        $("uploadText").textContent = "Saved locally — sending to Facebook; remote progress is not measured.";
+        notice("Sending to Facebook. Do not submit another copy while this attempt is pending.");
+      }
       const result = await api(
         `/api/posts/${encodeURIComponent(created.id)}/publish`,
         { method: "POST", headers: {"Content-Type":"application/json"}, body: JSON.stringify({mode: live ? "live" : "simulation", confirmed: live}) },
       );
+      if (live) $("uploadText").textContent = "Local upload complete — " + status(result);
       notice(
         (live ? status(result) + "\n" : (result.status === "simulation_failed" ? "Simulation encountered errors" : "Simulation complete") + " — no social media content was published.\n") +
           (result.publishResults || [])
             .map(
-              (r) => `${platforms[r.platform]?.[0] || r.platform}: ${r.status} — ${r.message || ""}${r.postId ? " · ID: " + r.postId : ""}`,
+              (r) => `${platforms[r.platform]?.[0] || r.platform}: ${r.status} — ${r.message || ""}${r.postId ? " · Post ID: " + r.postId : ""}${r.mediaId ? " · Media ID: " + r.mediaId : ""}`,
             )
             .join("\n"),
       );
     }
+    if (created.media?.reusedOriginal) $("uploadText").textContent += " · Reused saved original";
+    if (created.media?.optimized?.reused) $("uploadText").textContent += " · Reused optimized video";
     if (created.media?.optimized) $("uploadText").textContent += ` · Optimized MP4: ${(created.media.optimized.size / 1024**2).toFixed(1)} MiB`;
     if (created.media?.warning) $("uploadText").textContent += ` · ${created.media.warning}`;
     await loadPosts();
@@ -319,19 +362,19 @@ async function submit(draft) {
     $("uploadText").textContent = created ? "Saved locally; later operation failed." : "Upload or save failed.";
     $("uploadProgress").value = created ? 100 : 0;
     notice(
-      (created ? "Post was saved, but a later step failed: " : "") + e.message,
+      (created ? "Post was saved, but a later step failed. Check the Page and history before submitting another copy: " : "") + e.message,
       true,
     );
   } finally {
     busy = false;
     $("uploadState").classList.remove("upload-active");
-    $("saveDraft").disabled = $("publish").disabled = false;
+    $("saveDraft").disabled = $("publish").disabled = $("facebookVideoKind").disabled = false;
   }
 }
 $("saveDraft").onclick = () => submit(true);
 $("publish").onclick = () => submit(false);
 function status(p) {
-  return ({published: "Publish attempt (legacy simulation)", simulated: "Simulation complete", simulation_failed: "Simulation failed", live_published: "Facebook accepted post", live_failed: "Live publishing failed", live_unknown: "Outcome uncertain — check Facebook", live_pending: "Live attempt pending or interrupted — check Facebook"})[p.status] || p.status;
+  return ({published: "Publish attempt (legacy simulation)", simulated: "Simulation complete", simulation_failed: "Simulation failed", live_published: p.mediaStatusCheckedAt ? "Facebook confirmed media publication" : "Facebook accepted post", live_accepted: "Facebook accepted media — verify on Page", live_failed: "Live publishing failed", live_unknown: "Outcome uncertain — check Facebook", live_pending: "Live attempt pending or interrupted — check Facebook"})[p.status] || p.status;
 }
 function showPosts(root, list) {
   root.replaceChildren();
@@ -363,9 +406,22 @@ function showPosts(root, list) {
         el(
           "small",
           "",
-          p.publishResults.map((r) => `${r.platform}: ${r.status} — ${r.message || ""}${r.postId ? " · ID: " + r.postId : ""}`).join(" · "),
+          p.publishResults.map((r) => `${r.platform}: ${r.status} — ${r.message || ""}${r.postId ? " · Post ID: " + r.postId : ""}${r.mediaId ? " · Media ID: " + r.mediaId : ""}`).join(" · "),
         ),
       );
+    if(p.mediaStatusMessage && p.status === "live_accepted") row.append(el("small", "", p.mediaStatusMessage));
+    if(p.mediaStatusCheckedAt) row.append(el("small", "", "Status checked: " + new Date(p.mediaStatusCheckedAt).toLocaleString()));
+    const r=p.publishResults?.[0];
+    if(p.status === "live_accepted" && r?.platform === "facebook" && ["video","reel"].includes(r.kind) && r.mediaId) {
+      const button=el("button", "secondary", "Check Facebook media status");
+      button.onclick=async()=>{
+        button.disabled=true;
+        const feedback=el("small", "", "Checking Facebook…"); row.append(feedback);
+        try { await api(`/api/posts/${encodeURIComponent(p.id)}/refresh-status`, {method:"POST"}); await loadPosts(); }
+        catch(e) { feedback.textContent=e.message; button.disabled=false; }
+      };
+      row.append(button);
+    }
     root.append(row);
   }
 }
@@ -401,7 +457,7 @@ function renderView() {
       ["Scheduled", posts.filter((p) => p.status === "scheduled").length],
       [
         "Publish attempts",
-        posts.filter((p) => ["published", "simulated", "simulation_failed", "live_published", "live_failed", "live_unknown", "live_pending"].includes(p.status)).length,
+        posts.filter((p) => ["published", "simulated", "simulation_failed", "live_published", "live_failed", "live_unknown", "live_pending", "live_accepted"].includes(p.status)).length,
       ],
     ]) {
       const s = el("div", "stat");
@@ -431,7 +487,7 @@ function renderView() {
     if (view === "scheduled")
       root.append(el("p", "empty", "Automatic publishing is not enabled."));
   } else if (view === "accounts") {
-    const refresh = el("button", "secondary", "Refresh test status");
+    const refresh = el("button", "secondary", "Refresh connection status");
     refresh.onclick = loadAccounts;
     root.append(refresh);
     for (const [p, [name]] of Object.entries(platforms)) {
@@ -453,7 +509,7 @@ function renderView() {
       el(
         "p",
         "",
-        accountStatus?.mode === "live" ? "Live mode · Facebook text only" : "Simulation mode · No public posts",
+        accountStatus?.mode === "live" ? "Live mode · Facebook publishing" : "Simulation mode · No public posts",
       ),
     );
 }
@@ -484,12 +540,12 @@ loadPosts();
 
 async function loadAccounts() {
   try { const accounts = await api("/api/accounts"); accountStatus = accounts.find(a => a.platform === "facebook"); } catch { accountStatus = null; }
-  const modeText=accountStatus?.mode === "live" ? "Live mode · Facebook text only" : accountStatus ? "Simulation mode" : "Connection status unavailable";
+  const modeText=accountStatus?.mode === "live" ? "Live mode · Facebook publishing" : accountStatus ? "Simulation mode" : "Connection status unavailable";
   document.querySelector(".mode").textContent = "● " + modeText;
   const sidebarMode=document.querySelector(".local small");
   if(sidebarMode) sidebarMode.textContent=modeText;
   const facebookLabel=document.querySelector('.platform input[value="facebook"]')?.closest(".platform")?.querySelector("small");
-  if(facebookLabel)facebookLabel.textContent=accountStatus?.connected ? "Page verified · text only" : "Not connected";
+  if(facebookLabel)facebookLabel.textContent=accountStatus?.connected ? "Page verified · Facebook publishing" : "Not connected";
   scheduleUI();
   if (view === "accounts") renderView();
 }

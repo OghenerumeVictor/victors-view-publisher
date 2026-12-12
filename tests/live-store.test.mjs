@@ -12,6 +12,7 @@ test('durable live attempt, repeat request protection and uncertain outcomes',as
  const results=await Promise.all([liveOnce('a',publish,validate),liveOnce('a',publish,validate)]);assert.equal(calls,1);assert.equal(results[0].post.status,'live_published');assert.deepEqual(results[0],results[1]);
  const unknown=await liveOnce('b',async()=>{throw Error('network');},validate);assert.equal(unknown.post.status,'live_unknown');assert.deepEqual(await liveOnce('b',()=>assert.fail('retried'),validate),unknown);
  assert.equal((await liveOnce('c',()=>assert.fail('invalid'),()=> 'invalid')).code,400);assert.equal((await readPosts()).find(p=>p.id==='c').status,'ready');
+ await addPost({id:'media',status:'ready'});const accepted=await liveOnce('media',async()=>({status:'accepted',mediaId:'456'}),validate);assert.equal(accepted.post.status,'live_accepted');assert.equal(accepted.post.publishedAt,undefined);assert.deepEqual(await liveOnce('media',()=>assert.fail('retried'),validate),accepted);
  await addPost({id:'interrupted',status:'live_pending'});assert.equal((await liveOnce('interrupted',()=>assert.fail('retried'),validate)).post.status,'live_pending');
  }finally{process.chdir(old);await fs.rm(dir,{recursive:true,force:true});}
 });

@@ -12,3 +12,5 @@
 #uploadState.upload-active {position:fixed;bottom:12px;left:50%;transform:translateX(-50%);width:min(520px,calc(100% - 24px));z-index:1000;box-shadow:0 4px 24px #18223433;margin:0;}
 @media(max-width:1100px){.composer-card{grid-template-columns:minmax(0,1fr);}}
 @media(max-width:650px){.media-preview video,.media-preview img {max-height: min(60vh,420px);} .actions>div{flex-wrap:wrap;}}
+
+#processingState{border-top:1px solid #bed1f8;margin-top:9px;padding-top:9px}#processingProgress{display:block;width:100%;height:12px;accent-color:var(--blue)}#processingText{display:block;font-size:12px;color:var(--muted);margin:6px 0;overflow-wrap:anywhere}#cancelMediaJob{margin-top:8px}#processingState[hidden],#cancelMediaJob[hidden]{display:none!important}

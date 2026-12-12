@@ -1,4 +1,4 @@
-// Live text only. No credentials are exposed to the browser or stored in posts.
+// Live text and read-only connection checks. Credentials stay server-side.
 const base = 'https://graph.facebook.com/v25.0';
 const outcome = (status,message,extra={}) => ({platform:'facebook',status,message,at:new Date().toISOString(),...extra});
 export function liveConfig(env=process.env) {
@@ -12,12 +12,19 @@ async function graph(c, path, options={}, fetcher=fetch) {
 }
 export async function verifyFacebook({config=liveConfig(),fetcher=fetch}={}) {
   const result={platform:'facebook',connected:false,mode:'live',liveEnabled:config.enabled,capabilities:['text']};
-  if(!configured(config)) return {...result,message:'Live mode requires server-side Page configuration.'};
+  if(!configured(config)) return {...result,reason:'configuration',message:'Live mode requires server-side Page configuration.'};
   try {
     const r=await graph(config,'/me?fields=id,name',{},fetcher);
     if(r.ok && String(r.data?.id)===config.pageId) return {...result,connected:true,pageName:r.data.name,message:`Page identity verified: ${r.data.name}. Live text only.`};
-    return {...result,message:'Page identity or authorization could not be verified.'};
-  } catch {return {...result,message:'Facebook connection check failed.'};}
+    const code=Number.isSafeInteger(r.data?.error?.code)?r.data.error.code:null;
+    const subcode=Number.isSafeInteger(r.data?.error?.error_subcode)?r.data.error.error_subcode:null;
+    const detail={httpStatus:r.status,errorCode:code,errorSubcode:subcode};
+    if(code===190 && subcode===463) return {...result,...detail,reason:'expired',message:'Facebook authorization expired (190/463). Administrator reauthorization required.'};
+    if(code===190 || r.status===401) return {...result,...detail,reason:'authorization',message:'Facebook authorization is invalid or revoked. Administrator verification required.'};
+    if(r.ok && r.data?.id) return {...result,...detail,reason:'page_mismatch',message:'Facebook returned a different Page identity. Check server-side configuration.'};
+    if(code===10 || code===200 || r.status===403) return {...result,...detail,reason:'permission',message:'Facebook denied access. Check Page permissions.'};
+    return {...result,...detail,reason:'api_error',message:'Facebook could not verify the Page. Check connection and try refreshing.'};
+  } catch {return {...result,reason:'network_or_response',message:'Facebook connection check failed (network or unreadable response).'};}
 }
 export function validateLiveText(post) {
   if(!Array.isArray(post.platforms)||post.platforms.length!==1||post.platforms[0]!=='facebook') return 'Select Facebook only for live text publishing.';
