@@ -1,0 +1,14 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {liveConfig,verifyFacebook,publishLiveText} from '../src/services/facebook-live.js';
+const config={enabled:true,pageId:'123',token:'fake-test-token'};
+const post={platforms:['facebook'],caption:'global',platformCaptions:{facebook:'custom'},hashtags:'#test'};
+const identity=()=>Response.json({id:'123',name:'Test Page'});
+test('default remains simulation',()=>assert.equal(liveConfig({}).enabled,false));
+test('no configured token means no network',async()=>{const r=await verifyFacebook({config:{enabled:true},fetcher:()=>assert.fail('network')});assert.equal(r.connected,false);});
+test('page identity must match',async()=>{const r=await verifyFacebook({config,fetcher:async()=>Response.json({id:'456'})});assert.equal(r.connected,false);});
+test('text sends real Graph contract via mocked fetch and returns ID',async()=>{let calls=0;const r=await publishLiveText(post,{config,fetcher:async(url,o)=>{calls++;assert.equal(o.headers.Authorization,'Bearer fake-test-token');assert.equal(o.redirect,'error');if(calls===1){assert.equal(url,'https://graph.facebook.com/v25.0/me?fields=id,name');return identity();}assert.equal(url,'https://graph.facebook.com/v25.0/123/feed');assert.equal(o.method,'POST');assert.equal(o.body.get('message'),'custom\n#test');assert.equal(o.body.get('published'),'true');return Response.json({id:'123_456'});}});assert.equal(calls,2);assert.equal(r.status,'published');assert.equal(r.postId,'123_456');assert.ok(!JSON.stringify(r).includes(config.token));});
+test('media and multiple platforms blocked without network',async()=>{for(const p of [{...post,media:{}},{...post,platforms:['facebook','instagram']}])assert.equal((await publishLiveText(p,{config,fetcher:()=>assert.fail('network')})).status,'error');});
+test('Graph rejection is not reported as success and does not expose raw error',async()=>{let n=0;const r=await publishLiveText(post,{config,fetcher:async()=>++n===1?identity():Response.json({error:{code:190,message:config.token}},{status:400})});assert.equal(r.status,'error');assert.ok(!JSON.stringify(r).includes(config.token));});
+test('network error after POST is uncertain and never retried',async()=>{let n=0;const r=await publishLiveText(post,{config,fetcher:async()=>{if(++n===1)return identity();throw Error(config.token);}});assert.equal(n,2);assert.equal(r.status,'unknown');assert.ok(!JSON.stringify(r).includes(config.token));});
+test('ambiguous server response remains uncertain',async()=>{let n=0;const r=await publishLiveText(post,{config,fetcher:async()=>++n===1?identity():Response.json({error:{code:2}},{status:503})});assert.equal(r.status,'unknown');});
