@@ -1,0 +1,28 @@
+Victor's View Publisher: chunked Facebook video upload and progress
+
+Baseline reconstructed from victors-view-current.zip and subsequent status,
+media-processing, 210s and diagnostics patches, including the later manual
+Reel URL correction described in chat. Back up any local edits before applying.
+This update replaces six files and adds one test file plus this document.
+Stop the server after all current local/remote operations have finished.
+Extract into project root. No dependency, .env, media, or schema migration required.
+Run: node --test tests/*.mjs (78 tests expected for reconstructed baseline).
+Run: npm start. Hard-refresh browser.
+
+Standard Video API uploads over 50 MiB use start/transfer/finish on the existing
+v25.0 graph-video host. Smaller standard videos retain the working direct route.
+The API controls byte ranges; invalid, stalled, or >100 MiB ranges are rejected.
+The app does not override Meta's requested chunk size or retry POSTs.
+Dedicated Reels workflow and 210-second Reel selection limit remain intact.
+Progress is acknowledged bytes, not real-time socket transmission or publication.
+Single-request uploads show an indeterminate bar. Finish still needs verification.
+Session and media IDs and progress are checkpointed to the existing local JSON
+store, but automatic resume/cancel of remote transfers is NOT implemented.
+After an interruption, check Meta Business Suite and the stored IDs before any
+new submission; a pending/unknown saved post cannot be automatically retried.
+HTTP 413 is now recorded explicitly even when the response is not JSON.
+
+Testing: mock transport tests with actual local sparse-file Blob slices, store
+checkpoint test, syntax checks. No real Facebook requests were sent; no browser,
+Express/Multer end-to-end or live Mac tests were performed in this environment.
+The authorized eligible Page administrator must validate the live v25.0 route.
