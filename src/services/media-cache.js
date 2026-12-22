@@ -3,7 +3,6 @@ import {createReadStream} from 'node:fs';
 import {createHash} from 'node:crypto';
 import path from 'node:path';
 import {OPTIMIZATION_PROFILE} from './media.js';
-import {MASTER_PROFILE} from './master-pipeline.js';
 export async function hashMedia(file, {signal,onProgress,size}={}) {
   signal?.throwIfAborted();const hash=createHash('sha256');let bytes=0;
   for await(const chunk of createReadStream(file,{signal,highWaterMark:1024*1024})) {hash.update(chunk);bytes+=chunk.length;onProgress?.(size?Math.min(100,Math.floor(bytes/size*100)):null);}
@@ -23,9 +22,7 @@ export async function findReusableMedia(root,posts,uploaded,hash,{signal}={}) {
     if(!seen.has(target))seen.set(target,await hashMedia(target,{signal})===hash);
     if(!seen.get(target))continue;
     original??=m;
-    const reusable = m.master || m.optimized;
-    const profileOk = reusable?.profile===MASTER_PROFILE || (reusable?.profile===OPTIMIZATION_PROFILE && reusable.size < m.size);
-    if(profileOk && reusable?.metadata?.codec==='h264' && await existingMedia(root,reusable))optimized??=reusable;
+    if(m.optimized?.profile===OPTIMIZATION_PROFILE && m.optimized?.metadata?.codec==='h264' && m.optimized.size < m.size && await existingMedia(root,m.optimized))optimized??=m.optimized;
     if(optimized)break;
   }
   return {original,optimized};

@@ -11,10 +11,7 @@ export function publishingConfig(env = process.env) {
     },
     tiktok: {
       enabled: env.TIKTOK_MODE === 'live',
-      token: env.TIKTOK_ACCESS_TOKEN?.trim() || '',
-      refreshToken: env.TIKTOK_REFRESH_TOKEN?.trim() || '',
-      clientKey: env.TIKTOK_CLIENT_KEY?.trim() || '',
-      clientSecret: env.TIKTOK_CLIENT_SECRET?.trim() || ''
+      token: env.TIKTOK_ACCESS_TOKEN?.trim() || ''
     },
     youtube: {
       enabled: env.YOUTUBE_MODE === 'live',
@@ -38,7 +35,7 @@ export function instagramReady(config) {
 }
 
 export function tiktokReady(config) {
-  return Boolean(config.enabled && (config.token || (config.refreshToken && config.clientKey && config.clientSecret)));
+  return Boolean(config.enabled && config.token);
 }
 
 export function youtubeReady(config) {

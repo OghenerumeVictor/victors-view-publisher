@@ -16,7 +16,7 @@ export class MediaJobs {
     const j = this.#active?.id===id ? this.#active : this.#last?.id===id ? this.#last : null;
     if (!j) return null;
     const {controller, ...safe} = j;
-    return {...safe, elapsedSeconds:Math.round(((j.finishedAt || Date.now())-j.startedAt)/1000), cancelable:['uploading','hashing','analyzing','compressing','mastering'].includes(j.stage)};
+    return {...safe, elapsedSeconds:Math.round(((j.finishedAt || Date.now())-j.startedAt)/1000), cancelable:['uploading','hashing','analyzing','compressing'].includes(j.stage)};
   }
   cancel(id) {
     const j=this.#active;
