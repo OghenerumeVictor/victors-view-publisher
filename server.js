@@ -3,16 +3,23 @@ import { facebookStatus } from './src/services/facebook.js';
 import {liveConfig, verifyFacebook} from './src/services/facebook-live.js';
 import {checkFacebookMedia} from './src/services/facebook-status.js';
 import {publishLivePost, validateLivePost} from './src/services/facebook-media.js';
+import {instagramConfig, verifyInstagram, publishInstagram, validateInstagram, inspectInstagram, completeInstagram, publicVideoUrl} from './src/services/instagram-live.js';
+import {publishingConfig, anyLive} from './src/services/publishing-config.js';
+import {tiktokConfig, verifyTikTok, publishTikTok, validateTikTok, inspectTikTok} from './src/services/tiktok-live.js';
+import {youtubeConfig, verifyYouTube, publishYouTube, validateYouTube, inspectYouTube} from './src/services/youtube-live.js';
 import express from 'express';
 import fs from 'node:fs/promises';
-import { analyzeMedia, optimizeVideo } from './src/services/media.js';
+import { analyzeMedia } from './src/services/media.js';
+import { prepareMaster, MASTER_PROFILE } from './src/services/master-pipeline.js';
+import { routeDestinations, DEFAULT_TIKTOK_MAX } from './src/services/publish-plan.js';
 import multer from 'multer';
 import { MediaJobs } from './src/services/media-jobs.js';
 import { hashMedia, findReusableMedia } from './src/services/media-cache.js';
 import path from 'path';
 import { nanoid } from 'nanoid';
 import { fileURLToPath } from 'url';
-import { addPost, readPosts, simulateOnce, liveOnce, refreshAcceptedMedia } from './src/store.js';
+import { addPost, readPosts, simulateOnce, liveOnce, liveMany, resumeMany, refreshAcceptedMedia, refreshRemoteStatus, recoverInstagram, updatePost } from './src/store.js';
+import { publishSavedMaster, resumeSavedMaster, masterPublishStatus } from './src/services/publish-run.js';
 import { publishToSelectedPlatforms } from './src/services/publisher.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -32,7 +39,7 @@ const storage = multer.diskStorage({
 });
 const upload = multer({
   storage,
-  limits: { fileSize: MAX_BYTES, files: 1, fields: 12 },
+  limits: { fileSize: MAX_BYTES, files: 1, fields: 16 },
   fileFilter: (_req, file, cb) => {
     const allowed = ['image/', 'video/'];
     if (allowed.some((type) => file.mimetype.startsWith(type))) cb(null, true);
@@ -55,10 +62,16 @@ app.get('/api/health', (_req, res) => {
   res.json({ ok: true, app: "Victor's View Publisher", mode: 'local' });
 });
 
+app.get('/api/publish-plan', (req, res) => {
+  const duration = Number(req.query.duration);
+  const tiktokMaxSeconds = Number(req.query.tiktokMaxSeconds) || DEFAULT_TIKTOK_MAX;
+  res.set('Cache-Control', 'no-store').json({ duration: Number.isFinite(duration) ? duration : null, destinations: routeDestinations({ duration, tiktokMaxSeconds }) });
+});
+
 app.get('/api/accounts', async (_req, res) => {
-  if (!liveConfig().enabled) return res.json([facebookStatus()]);
-  const account = await verifyFacebook();
-  res.json([{...account,capabilities:['text','image','video','reel'],message:account.connected ? `Page identity verified: ${account.pageName}. Text, photos, videos and Reels supported by connector.` : account.message}]);
+  const [account, instagram, tiktok, youtube] = await Promise.all([liveConfig().enabled ? verifyFacebook() : facebookStatus(), verifyInstagram(), verifyTikTok(), verifyYouTube()]);
+  const facebook = account.mode === 'live' ? {...account,capabilities:['text','image','video','reel'],message:account.connected ? `Page identity verified: ${account.pageName}. Text, photos, videos and Reels supported by connector.` : account.message} : account;
+  res.set('Cache-Control','no-store').json([facebook, instagram, tiktok, youtube]);
 });
 
 app.get('/api/posts', async (_req, res, next) => {
@@ -111,8 +124,14 @@ app.post('/api/posts', admitSave, async (req, res, next) => {
     if (!['draft','ready','scheduled'].includes(req.body.status || 'draft')) throw new Error('Invalid post status.');
     if (req.body.status === 'ready' && !platforms.length) throw new Error('Select at least one platform.');
     if (req.body.facebookVideoKind && !['video','reel'].includes(req.body.facebookVideoKind)) throw new Error('Invalid Facebook video format.');
+    if (req.body.tiktokPrivacyLevel && !['PUBLIC_TO_EVERYONE','MUTUAL_FOLLOW_FRIENDS','FOLLOWER_OF_CREATOR','SELF_ONLY'].includes(req.body.tiktokPrivacyLevel)) throw new Error('Invalid TikTok privacy level.');
+    const videoUrl = publicVideoUrl(req.body.instagramVideoUrl);
+    if (videoUrl?.error) throw new Error(videoUrl.error);
     const post = {
       facebookVideoKind: req.body.facebookVideoKind || 'video',
+      instagramShareToFeed: req.body.instagramShareToFeed !== 'false',
+      instagramVideoUrl: videoUrl?.href || null,
+      tiktokPrivacyLevel: req.body.tiktokPrivacyLevel || null,
       id: nanoid(),
       caption: req.body.caption || '',
       hashtags: req.body.hashtags || '',
@@ -154,21 +173,25 @@ app.post('/api/posts', admitSave, async (req, res, next) => {
         if (err.code === 'ENOENT') post.media.warning = 'FFprobe executable not found. Check FFPROBE_PATH or server PATH.';
         else throw new Error('Media analysis failed. Check the file format and server logs.',{cause:err});
       }
-      if (req.body.optimize === 'true' && req.file.mimetype.startsWith('video/')) {
-        if (!post.media.metadata) throw new Error('FFprobe is required for optimization. Check FFPROBE_PATH or server PATH.');
-        if(reuse.optimized){
-          post.media.optimized={...reuse.optimized,reused:true};
-          progress({stage:'compressing',percent:100,outputBytes:reuse.optimized.size,note:'Reusing existing optimized video.'});
-        }else{
+      if (req.file.mimetype.startsWith('video/')) {
+        if (!post.media.metadata) throw new Error('FFprobe is required to prepare the master video. Check FFPROBE_PATH or server PATH.');
+        if (post.media.metadata.duration < 3) throw new Error('Videos need to be at least 3 seconds.');
+        const reuseMaster = reuse.optimized?.profile === MASTER_PROFILE ? reuse.optimized : null;
+        if (reuseMaster) {
+          post.media.master = { ...reuseMaster, reused: true };
+          post.media.optimized = post.media.master;
+          progress({ stage: 'mastering', percent: 100, outputBytes: reuseMaster.size, note: 'Reusing existing master video.' });
+        } else {
           const free = await fs.statfs(uploadDir);
-          if (free.bavail * free.bsize < req.file.size + 256 * 1024 ** 2) throw new Error('Not enough free disk space for optimization.');
-          const name = `${nanoid()}-optimized.mp4`;
+          if (free.bavail * free.bsize < req.file.size + 256 * 1024 ** 2) throw new Error('Not enough free disk space to prepare the master video.');
+          const name = `${nanoid()}-master.mp4`;
           optimizedPath = path.join(uploadDir, name);
-          progress({stage:'compressing',percent:0,note:''});
-          const output = await optimizeVideo(input, optimizedPath,{signal,duration:post.media.metadata.duration,onProgress:progress});
-          if (output.size < req.file.size) post.media.optimized = {...output, filename:name, url:`/uploads/${name}`, mimetype:'video/mp4'};
-          else { await fs.rm(optimizedPath,{force:true}); optimizedPath = undefined; post.media.warning = 'Optimized file was not smaller; original retained.'; }
+          progress({ stage: 'mastering', percent: 0, note: '' });
+          const output = await prepareMaster(input, optimizedPath, { signal, onProgress: progress });
+          post.media.master = { size: output.size, metadata: output.metadata, encoder: output.encoder, profile: output.profile, filename: name, url: `/uploads/${name}`, mimetype: 'video/mp4' };
+          post.media.optimized = post.media.master;
         }
+        post.publishPlan = routeDestinations({ duration: post.media.master.metadata.duration, tiktokMaxSeconds: Number(req.body.tiktokMaxSeconds) || undefined });
       }
     }
     check();
@@ -202,12 +225,82 @@ app.get('/api/posts/:id/upload-progress', async (req,res,next)=>{
 app.post('/api/posts/:id/publish', async (req, res, next) => {
   try {
     const config=liveConfig();
+    const igConfig=instagramConfig();
+    const ttConfig=tiktokConfig();
+    const ytConfig=youtubeConfig();
+    const enabled=anyLive(publishingConfig());
     const mode=req.body?.mode;
-    if(config.enabled && mode!=='live') return res.status(409).json({error:'Live mode requires explicit confirmation. Refresh the dashboard.'});
-    if(!config.enabled && mode==='live') return res.status(409).json({error:'Live publishing is disabled.'});
-    if(config.enabled && (req.body?.confirmed!==true || ![`http://localhost:${PORT}`,`http://127.0.0.1:${PORT}`].includes(req.headers.origin))) return res.status(403).json({error:'Live publishing requires same-origin confirmation.'});
-    const outcome = config.enabled ? await liveOnce(req.params.id, (post,checkpoint)=>publishLivePost(post,{config,uploadDir,onProgress:checkpoint}), validateLivePost) : await simulateOnce(req.params.id, publishToSelectedPlatforms);
+    if(enabled && mode!=='live') return res.status(409).json({error:'Live mode requires explicit confirmation. Refresh the dashboard.'});
+    if(!enabled && mode==='live') return res.status(409).json({error:'Live publishing is disabled.'});
+    if(enabled && (req.body?.confirmed!==true || ![`http://localhost:${PORT}`,`http://127.0.0.1:${PORT}`].includes(req.headers.origin))) return res.status(403).json({error:'Live publishing requires same-origin confirmation.'});
+    const existing=(await readPosts()).find(p=>p.id===req.params.id);
+    if(existing?.publishPlan?.length && existing.platforms?.length>1){
+      const outcome=await liveMany(req.params.id, (post,checkpoint,save)=>publishSavedMaster(post,{
+        configs:{instagram:igConfig.enabled,facebook:config.enabled,tiktok:ttConfig.enabled,youtube:ytConfig.enabled},
+        onResult:save,
+        instagram:async single=>{
+          const result=await publishInstagram(single,{config:igConfig,uploadDir,onProgress:checkpoint});
+          if(result.status==='published'&&result.mediaId){
+            const checked=await inspectInstagram(result,{config:igConfig});
+            if(checked.verified)return {...result,verified:true,...(checked.permalink?{permalink:checked.permalink}:{})};
+          }
+          return result;
+        },
+        facebook:single=>publishLivePost(single,{config,uploadDir,onProgress:checkpoint}),
+        tiktok:single=>publishTikTok(single,{config:ttConfig,uploadDir,onProgress:checkpoint}),
+        youtube:single=>publishYouTube(single,{config:ytConfig,uploadDir,onProgress:checkpoint}),
+      }), masterPublishStatus);
+      return res.status(outcome.code).json(outcome.post||{error:outcome.error});
+    }
+    const validate=post=>{
+      if(post.platforms?.length!==1)return 'Select one live platform per post.';
+      if(post.platforms[0]==='facebook')return config.enabled?validateLivePost(post):'Facebook live publishing is disabled.';
+      if(post.platforms[0]==='instagram')return igConfig.enabled?validateInstagram(post):'Instagram live publishing is disabled.';
+      if(post.platforms[0]==='tiktok')return ttConfig.enabled?validateTikTok(post):'TikTok live publishing is disabled.';
+      if(post.platforms[0]==='youtube')return ytConfig.enabled?validateYouTube(post):'YouTube live publishing is disabled.';
+      return 'Live publishing is not implemented for this platform.';
+    };
+    const publish=async(post,checkpoint)=>{
+      if(post.platforms[0]==='instagram'){
+        const result=await publishInstagram(post,{config:igConfig,uploadDir,onProgress:checkpoint});
+        if(result.status==='published'&&result.mediaId){
+          const checked=await inspectInstagram(result,{config:igConfig});
+          if(checked.verified)return {...result,verified:true,...(checked.permalink?{permalink:checked.permalink}:{})};
+        }
+        return result;
+      }
+      if(post.platforms[0]==='tiktok')return publishTikTok(post,{config:ttConfig,uploadDir,onProgress:checkpoint});
+      if(post.platforms[0]==='youtube')return publishYouTube(post,{config:ytConfig,uploadDir,onProgress:checkpoint});
+      return publishLivePost(post,{config,uploadDir,onProgress:checkpoint});
+    };
+    const outcome = enabled ? await liveOnce(req.params.id,publish,validate) : await simulateOnce(req.params.id, publishToSelectedPlatforms);
+    if (outcome.post?.instagramVideoUrl) {
+      const host = publicVideoUrl(outcome.post.instagramVideoUrl)?.host;
+      outcome.post = await updatePost(outcome.post.id, { instagramVideoUrl: null, instagramVideoHost: host || null }) || outcome.post;
+    }
     res.status(outcome.code).json(outcome.post || {error: outcome.error});
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post('/api/posts/:id/resume-publish', async (req, res, next) => {
+  try {
+    const config=liveConfig();
+    const igConfig=instagramConfig();
+    const ttConfig=tiktokConfig();
+    const ytConfig=youtubeConfig();
+    if(!anyLive(publishingConfig())) return res.status(409).json({error:'Live publishing is disabled.'});
+    if(req.body?.mode!=='live' || req.body?.confirmed!==true || ![`http://localhost:${PORT}`,`http://127.0.0.1:${PORT}`].includes(req.headers.origin)) return res.status(403).json({error:'Live publishing requires same-origin confirmation.'});
+    const outcome=await resumeMany(req.params.id, (post,checkpoint,save)=>resumeSavedMaster(post,{
+      configs:{instagram:igConfig.enabled,facebook:config.enabled,tiktok:ttConfig.enabled,youtube:ytConfig.enabled},
+      onResult:save,
+      instagram:async()=>({platform:'instagram',status:'skipped',message:'Instagram was already attempted. No second Instagram upload was sent.'}),
+      facebook:single=>publishLivePost(single,{config,uploadDir,onProgress:checkpoint}),
+      tiktok:single=>publishTikTok(single,{config:ttConfig,uploadDir,onProgress:checkpoint}),
+      youtube:single=>publishYouTube(single,{config:ytConfig,uploadDir,onProgress:checkpoint}),
+    }), masterPublishStatus);
+    res.status(outcome.code).json(outcome.post||{error:outcome.error});
   } catch (err) {
     next(err);
   }
@@ -216,9 +309,39 @@ app.post('/api/posts/:id/publish', async (req, res, next) => {
 app.post('/api/posts/:id/refresh-status', async (req,res,next)=>{
   try {
     if(![`http://localhost:${PORT}`,`http://127.0.0.1:${PORT}`].includes(req.headers.origin))return res.status(403).json({error:'Same-origin request required.'});
-    if(!liveConfig().enabled)return res.status(409).json({error:'Live connection is disabled.'});
-    const outcome=await refreshAcceptedMedia(req.params.id, result=>checkFacebookMedia(result));
-    res.status(outcome.code).json(outcome.post||{error:outcome.error});
+    const posts=await readPosts();
+    const post=posts.find(p=>p.id===req.params.id);
+    if(!post)return res.status(404).json({error:'Post not found'});
+    const platform=post.platforms?.[0];
+    if(platform==='facebook'){
+      if(!liveConfig().enabled)return res.status(409).json({error:'Live connection is disabled.'});
+      const outcome=await refreshAcceptedMedia(req.params.id, result=>checkFacebookMedia(result));
+      return res.status(outcome.code).json(outcome.post||{error:outcome.error});
+    }
+    if(platform==='tiktok'){
+      if(!tiktokConfig().enabled)return res.status(409).json({error:'TikTok live connection is disabled.'});
+      const outcome=await refreshRemoteStatus(req.params.id, result=>inspectTikTok({publishId:result.publishId||post.uploadProgress?.publishId||post.uploadProgress?.uploadSessionId}));
+      return res.status(outcome.code).json(outcome.post||{error:outcome.error});
+    }
+    if(platform==='youtube'){
+      if(!youtubeConfig().enabled)return res.status(409).json({error:'YouTube live connection is disabled.'});
+      const outcome=await refreshRemoteStatus(req.params.id, result=>inspectYouTube(result));
+      return res.status(outcome.code).json(outcome.post||{error:outcome.error});
+    }
+    return res.status(409).json({error:'Status refresh is not available for this platform.'});
+  }catch(err){next(err);}
+});
+
+app.post('/api/posts/:id/instagram-recovery', async (req,res,next)=>{
+  try {
+    if(![`http://localhost:${PORT}`,`http://127.0.0.1:${PORT}`].includes(req.headers.origin))return res.status(403).json({error:'Same-origin request required.'});
+    const config=instagramConfig();
+    if(!config.enabled)return res.status(409).json({error:'Instagram live connection is disabled.'});
+    const complete=req.body?.action==='complete';
+    if(req.body?.action!=='check'&&!complete)return res.status(400).json({error:'Invalid recovery action.'});
+    if(complete&&req.body?.confirmed!==true)return res.status(403).json({error:'Explicit publication confirmation required.'});
+    const outcome=await recoverInstagram(req.params.id,{accountId:config.igUserId,complete,check:r=>inspectInstagram(r,{config}),publish:r=>completeInstagram(r,{config})});
+    res.set('Cache-Control','no-store').status(outcome.code).json(outcome.post||{error:outcome.error});
   }catch(err){next(err);}
 });
 
